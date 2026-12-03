@@ -1,5 +1,5 @@
 ---
-title: 从计数器到自旋锁：ARM 原子操作的实现原理
+title: ARM 原子操作的实现原理
 date: 2026-12-03 09:30:00
 tags: [ARM, 原子操作, 并发, Cortex-M]
 categories:
