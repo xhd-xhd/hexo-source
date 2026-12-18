@@ -1,8 +1,23 @@
-# 将 Hexo 发布到 blog.alyxhd.xyz
+# 博客服务器部署与维护
 
-在 Windows 上维护源码，推送到 `xhd-xhd/hexo-source` 的 `main` 后，由 GitHub Actions 构建博客。Ubuntu 上的 Nginx 直接读取 `/home/xhd/blog/public/`。服务器无需安装 Node.js 或克隆仓库。
+[日常发文和数据流](README.md) · [部署身份与路径](#部署身份与路径) · [故障排查](#故障排查) · [恢复上一版](#恢复上一版) · [更换域名](#更换域名)
 
-**首次部署请按顺序执行，最后再推送代码。** 同步会删除 `public/` 下构建结果中不存在的文件。不要把证书、手动上传的文件或其他项目放进去。
+当前站点为 [blog.alyxhd.xyz](https://blog.alyxhd.xyz/)。下面的 1–9 步用于首次搭建或迁移到新服务器。现有站点日常发文直接推送 `main` 即可。迁移时先完成服务器配置，再更新 GitHub 的部署目标，避免在切换过程中推送。
+
+## 部署身份与路径
+
+| 谁在操作 | 通过什么方式 | 能做什么 |
+| --- | --- | --- |
+| 维护者 `xhd` | 个人 SSH 登录 | 管理 Nginx、证书和目录权限 |
+| GitHub Actions | 专用私钥 → `blog-deploy` 的 `authorized_keys` | 通过受限的 rsync 更新网站文件，不能用这把密钥打开交互式终端 |
+| Nginx 工作进程 `www-data` | Linux 文件权限 | 穿过上级目录，读取 `public/` 下的页面和资源 |
+| 浏览器 | DNS 和 HTTPS | 访问网站，通过 TLS 证书验证站点身份 |
+
+**SSH 如何双向确认身份？** 第 4 步生成的部署私钥保存在 GitHub 的 `SSH_PRIVATE_KEY` 中，对应公钥在服务器上。反过来，工作流通过 `SSH_HOST_KEY` 核对服务器提供的主机公钥。同步步骤将两者写到运行器的临时目录，退出时清理。Windows 上的密钥文件不会被工作流远程读取。HTTPS 证书和私钥则留在服务器，由 Nginx 使用。
+
+**为什么工作流里只有 `public/`？** [工作流](.github/workflows/deploy.yml) 的源路径 `public/` 带有末尾斜杠，表示复制目录内容。目标 `blog-deploy@主机:public/` 中的路径相对于第 5 步指定的 `/home/xhd/blog`，最终写入 `/home/xhd/blog/public/`。该路径必须和 Nginx 的 `root` 一致。
+
+同步会清理目标中多出的文件。请将证书、备份和其他项目保存在 `public/` 之外。服务器无需安装 Node.js 或克隆仓库。
 
 ## 1. 在 Ubuntu 确认环境
 
@@ -46,10 +61,11 @@ sudo install -d -o blog-deploy -g blog-deploy -m 755 /home/xhd/blog/public
 sudo setfacl -m u:www-data:--x,u:blog-deploy:--x /home/xhd
 setfacl -m u:www-data:--x,u:blog-deploy:r-x /home/xhd/blog
 sudo -u blog-deploy test -w /home/xhd/blog/public && echo 'deploy OK'
+sudo -u blog-deploy test ! -w /home/xhd/blog && echo 'parent protected'
 sudo -u www-data test -x /home/xhd/blog/public && echo 'nginx OK'
 ```
 
-应看到两个 OK。家目录只给这两个账号穿过目录的权限，不授予列出家目录的权限。不要递归修改 `/home/xhd` 的权限。Nginx 的站点根目录仅指向 `public/`。
+应看到 `deploy OK`、`parent protected` 和 `nginx OK`。家目录只给这两个账号穿过目录的权限，不授予列出家目录的权限。不要递归修改 `/home/xhd` 的权限。Nginx 的站点根目录仅指向 `public/`。
 
 ## 4. 在 Windows 生成部署专用密钥
 
@@ -97,7 +113,7 @@ Get-Content -Raw (Join-Path $HOME 'hexo_blog_deploy') | Set-Clipboard
 
 ## 7. 在 Ubuntu 新增 Nginx 站点
 
-确认第 1 步未发现同名配置。运行 `sudo nano /etc/nginx/sites-available/blog.alyxhd.xyz`，粘贴以下内容，用 Ctrl+O、回车、Ctrl+X 保存退出。
+确认第 1 步未发现同名配置。运行 `sudo nano /etc/nginx/sites-available/blog.alyxhd.xyz`，粘贴以下内容，用 Ctrl+O、回车、Ctrl+X 保存退出。这是申请证书前的 HTTP 配置。已启用 HTTPS 的站点请保留 Certbot 添加的证书和重定向配置。
 
 ```nginx
 server {
@@ -105,12 +121,20 @@ server {
     server_name blog.alyxhd.xyz;
     root /home/xhd/blog/public;
     index index.html;
+    charset utf-8;
 
     location / {
         try_files $uri $uri/ =404;
     }
 
+    location ~* \.(jpg|jpeg|png|gif|webp|svg|ico|woff|woff2|ttf)$ {
+        expires 7d;
+        access_log off;
+    }
+
     error_page 404 /404.html;
+    access_log /var/log/nginx/blog_access.log;
+    error_log /var/log/nginx/blog_error.log;
 }
 ```
 
@@ -121,33 +145,18 @@ sudo ln -s /etc/nginx/sites-available/blog.alyxhd.xyz /etc/nginx/sites-enabled/b
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-目录现在是空的，首次部署成功前可能返回 403。若 Nginx 报配置错误或提示域名冲突，先处理冲突。
-
-## 8. 在 Windows 推送并检查首次部署
-
-确认源码仓库已启用 Actions，然后在 PowerShell 中执行以下命令。若改动已提交，直接推送即可。
-
-```powershell
-Set-Location D:\blog\hexo-source
-git status --short
-git add -- _config.yml _config.fluid.yml package.json package-lock.json source/.nojekyll .github/workflows/deploy.yml DEPLOY.md
-git diff --cached --stat
-git commit -m "Deploy Hexo to blog.alyxhd.xyz via GitHub Actions"
-git push origin main
-```
-
-打开 [Deploy Hexo 运行记录](https://github.com/xhd-xhd/hexo-source/actions/workflows/deploy.yml)，确认构建与同步都打勾。若之前已推送，修好配置后用 Run workflow 选择 `main` 重新执行。此工作流只允许部署 `main`。
-
-在 Ubuntu 检查 Nginx 能否读取产物。
+若有配置错误或域名冲突，先处理再继续。在新站点创建临时首页，验证部署账号能写入、Nginx 能读取。已有首页时跳过写入。
 
 ```bash
-sudo -u www-data test -r /home/xhd/blog/public/index.html && echo 'index OK'
-curl -I -H 'Host: blog.alyxhd.xyz' http://127.0.0.1/
+if [ ! -e /home/xhd/blog/public/index.html ]; then
+    echo '<h1>Welcome to XHD Blog!</h1>' | sudo -u blog-deploy tee /home/xhd/blog/public/index.html
+fi
+curl -fsS -H 'Host: blog.alyxhd.xyz' http://127.0.0.1/
 ```
 
-在 Windows 执行 `curl.exe -I http://blog.alyxhd.xyz/`。两个 HTTP 测试都应返回 200，之后再申请证书。
+在 Windows 执行 `curl.exe -fsS http://blog.alyxhd.xyz/`。两次都应看到同一份页面，确认公网能访问后再申请证书。
 
-## 9. 在 Ubuntu 开启 HTTPS
+## 8. 在 Ubuntu 开启 HTTPS
 
 如果已有证书管理工具，沿用原有方式为 `blog.alyxhd.xyz` 配置证书。若尚未安装 Certbot 且使用 Ubuntu 的 apt 包，运行以下命令，按提示输入邮箱并确认服务条款。
 
@@ -155,24 +164,74 @@ curl -I -H 'Host: blog.alyxhd.xyz' http://127.0.0.1/
 sudo apt install -y certbot python3-certbot-nginx
 sudo certbot --nginx --redirect -d blog.alyxhd.xyz
 sudo nginx -t
-sudo certbot renew --dry-run
+systemctl status certbot.timer --no-pager
+sudo certbot renew --cert-name blog.alyxhd.xyz --dry-run
 ```
 
-在浏览器打开 [博客](https://blog.alyxhd.xyz/)，检查首页、归档、中文文章和图片。HTTP 应自动跳到 HTTPS。确认新站可用后，若希望旧站停止访问，可到旧的 `xhd-xhd.github.io` 仓库的 Settings → Pages 取消发布。无需删除源码仓库。
+检查定时器处于 `active` 状态且模拟续期成功。已有证书的名称可用 `sudo certbot certificates` 查询。如果名称带数字后缀，请用实际名称替换 `--cert-name` 的值。保留 80 端口，供 HTTP 跳转和 HTTP-01 验证使用。
 
-## 以后发文与更换域名
+## 9. 发布并验证
 
-- 本地预览用 `npm run server`，本地构建用 `npm run build`。正常提交并推送到 `main` 就会发布，无需再运行 `hexo deploy`。
-- 切换到 `xhd.life` 时，先确认备案、解析和新域名 HTTPS，配置新站点指向同一目录，修改 `_config.yml` 中的 `url` 再推送。确认新站正常后，旧域名可保留有效证书并做 301 跳转。服务器和端口不变时，无需更换部署密钥。
+确认 GitHub Actions 已启用。当前仓库已包含工作流，重建服务器时打开 [Deploy Hexo](https://github.com/xhd-xhd/hexo-source/actions/workflows/deploy.yml)，点击 **Run workflow** 并选择 `main`，无需创建空提交。若本地还有新文章，按 [README](README.md) 提交并推送即可。
 
-## 常见问题
+在运行记录中确认 `Build and check the site` 和 `Sync public/ over SSH` 都成功。工作流未执行线上访问测试，发布后还需检查：
+
+```bash
+# Ubuntu 上检查真实产物和 Nginx 读取权限
+sudo -u www-data test -r /home/xhd/blog/public/index.html && echo 'index OK'
+sudo -u www-data test -s /home/xhd/blog/public/archives/index.html && echo 'archives OK'
+```
+
+```powershell
+# Windows 上检查公网响应
+curl.exe -I http://blog.alyxhd.xyz/
+curl.exe -I https://blog.alyxhd.xyz/
+curl.exe -I https://blog.alyxhd.xyz/archives/
+```
+
+HTTP 应跳转到 HTTPS，两个 HTTPS 请求都应返回 200。打开 [博客](https://blog.alyxhd.xyz/)，确认临时欢迎页已被正式首页替换，再点开文章和图片。若仍保留旧 GitHub Pages 站点，可在旧站仓库的 Settings → Pages 单独取消发布。
+
+## 故障排查
+
+先在 [Actions](https://github.com/xhd-xhd/hexo-source/actions/workflows/deploy.yml) 核对提交编号，展开第一个失败的步骤。构建失败时尚未上传。同步中断时可能只更新了部分文件，修复后应重新发布当前 `main`。
 
 | 现象 | 排查方法 |
 | --- | --- |
+| 推送后没有部署 | 检查 `git status -sb`、`git remote -v` 和 `git log -1 --oneline`，确认提交已推到源码仓库的 `main`，且 Actions 已启用 |
+| 构建失败 | 在本机用 Node.js 24 依次执行 `npm ci`、`npm run build`，检查锁文件和 YAML 缩进。若仅 Linux 失败，核对文件名大小写及资源是否已提交 |
+| `Missing SSH_…` | 检查第 6 步的仓库和 Secret 名称，确认值不为空 |
 | `Connection timed out` | 检查公网 IP、SSH 公网端口、安全组、防火墙和 SSH 来源限制 |
 | `Host key verification failed` | 通过可信的服务器终端核对主机公钥和 IP，确认后更新 `SSH_HOST_KEY`，保留严格校验 |
 | `Permission denied (publickey)` | 检查专用密钥是否匹配、账号能否使用 SSH、授权文件权限和 `sudo journalctl -u ssh -n 30` |
 | `rrsync` 报错 | 检查命令路径和支持的选项，确认 `blog-deploy` 能写入 `public/` |
-| Nginx 返回 403 | 执行 `namei -l /home/xhd/blog/public/index.html` 和 `sudo tail -n 30 /var/log/nginx/error.log`，检查文件是否存在及目录权限 |
+| Nginx 返回 403 | 执行 `namei -l /home/xhd/blog/public/index.html` 和 `sudo tail -n 30 /var/log/nginx/blog_error.log`，检查文件是否存在及目录权限 |
+| 部署成功仍显示欢迎页 | 检查第 9 步的归档文件是否存在，核对 DNS、`SSH_HOST`、Nginx 的 `server_name` 和 `root` 是否指向同一台机器的博客目录 |
+| 图片仍是旧的 | 上面的 Nginx 配置让浏览器缓存图片 7 天。先强制刷新，必要时换图片文件名并更新文章引用 |
+
+## 恢复上一版
+
+如果只有服务器文件损坏，直接在 Actions 手动发布当前 `main`。如果错误内容已经提交，先在仓库根目录检查工作区和最近的提交。
+
+```powershell
+git status -sb
+git log -5 --oneline
+```
+
+仅当工作区干净、当前分支是最新的 `main`，且最后一次普通提交就是需要撤销的改动时，才执行下面两条命令。Git 会新建一条反向提交，保留历史并触发重新部署。
+
+```powershell
+git revert --no-edit HEAD
+git push origin main
+```
+
+如果只需恢复某篇文章，或出错后已有其他更新，单独修正相关文件并正常提交。不要直接编辑服务器上的 HTML，下次同步会覆盖手工改动。
+
+## 更换域名
+
+计划切换到 `xhd.life` 时，先确定使用根域名还是 `blog.xhd.life`，并确认备案与接入状态。
+
+1. 给新域名添加解析，按第 7–8 步新增站点和证书。沿用 `/home/xhd/blog/public/`，跳过临时首页。保留旧站，确认新域名能通过 HTTPS 访问。
+2. 修改 [站点配置](_config.yml) 中的 `url`，保持 `permalink` 不变，提交并推送到 `main`。服务器 IP、端口和密钥未变时，GitHub Secrets 可以沿用。
+3. 核对新首页、文章的完整链接和图片。确认后让旧域名的 HTTP 与 HTTPS 请求都做 301 跳转，保留原始路径与查询参数。若选用根域名，Nginx 跳转语句为 `return 301 https://xhd.life$request_uri;`。旧域名仍需有效证书。修改后运行 `sudo nginx -t && sudo systemctl reload nginx`。
 
 参考 [GitHub Actions Secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)、[rrsync](https://download.samba.org/pub/rsync/rrsync.1)、[OpenSSH 授权选项](https://man.openbsd.org/sshd.8)、[Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html)。
