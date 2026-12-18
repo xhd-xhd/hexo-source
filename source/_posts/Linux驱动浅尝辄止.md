@@ -1,5 +1,5 @@
 ---
-title: Linux 驱动，先学到这儿
+title: Linux 驱动，浅尝辄止
 date: 2026-12-18 11:32:49
 tags: [嵌入式Linux, 驱动, platform]
 categories:
