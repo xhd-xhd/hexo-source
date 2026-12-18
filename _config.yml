@@ -9,11 +9,10 @@ description: ''
 keywords:
 author: xhd
 language: zh-CN
-timezone: ''
+timezone: Asia/Shanghai
 
 # URL
-## Set your site url here. For example, if you use GitHub Page, set url as 'https://username.github.io/project'
-url: https://xhd-xhd.github.io
+url: https://blog.alyxhd.xyz
 permalink: :year/:month/:day/:title/
 permalink_defaults:
 pretty_urls:
@@ -90,7 +89,6 @@ pagination_dir: page
 # Include / Exclude file(s)
 ## include:/exclude: options only apply to the 'source/' folder
 include:
-  - .nojekyll
 exclude:
 ignore:
 
@@ -99,10 +97,4 @@ ignore:
 ## Themes: https://hexo.io/themes/
 theme: fluid
 
-# Deployment
-# Hexo deploy config
-deploy:
-  type: git
-  repo: https://xhd-xhd@github.com/xhd-xhd/xhd-xhd.github.io.git
-  branch: master
-  ignore_hidden: false
+# GitHub Actions publishes public/ via SSH. See DEPLOY.md.
